@@ -1,0 +1,376 @@
+// Prisma schema for YiXueTong MVP
+// P3: 多租户支持 — schoolId 从登录态动态获取，公共题库 schoolId 为 null
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// 枚举
+// ============================================
+
+enum Role {
+  TEACHER
+  STUDENT
+  SCHOOL_ADMIN
+  SUPER_ADMIN
+}
+
+enum Subject {
+  MATHEMATICS
+  PHYSICS
+  CHEMISTRY
+  BIOLOGY
+  HISTORY
+  GEOGRAPHY
+  POLITICS
+  CHINESE
+  ENGLISH
+}
+
+enum QuestionType {
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  FILL_IN_BLANK
+  SHORT_ANSWER
+  ESSAY
+  COMPREHENSION
+}
+
+enum QuestionStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+}
+
+enum BankScope {
+  PERSONAL
+  SCHOOL
+  PUBLIC
+}
+
+enum GradingStatus {
+  PENDING
+  GRADING
+  COMPLETED
+}
+
+enum ScoreStatus {
+  FINAL
+  PENDING_REVIEW
+}
+
+enum EnrollmentStatus {
+  STUDYING
+  SUSPENDED
+  WITHDRAWN
+}
+
+// ============================================
+// 学科-题型映射
+// ============================================
+
+model SubjectQuestionType {
+  id           Int          @id @default(autoincrement())
+  subject      Subject
+  questionType QuestionType @map("question_type")
+
+  @@unique([subject, questionType])
+  @@index([subject])
+  @@map("subject_question_type")
+}
+
+// ============================================
+// 学校
+// ============================================
+
+model School {
+  id        Int      @id @default(autoincrement())
+  name      String
+  address   String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  classes Class[]
+
+  @@map("school")
+}
+
+// ============================================
+// 用户资料表（角色虚拟身份：一个 authUserId 可对应多条记录）
+// ============================================
+
+model UserProfile {
+  id            String   @id @default(cuid()) @map("id")
+  authUserId    String   @map("auth_user_id")
+  schoolId      Int      @map("school_id")
+  role          Role
+  name          String
+  phone         String?
+  studentNumber String?  @map("student_number")
+  className     String?  @map("class_name")
+  disabled          Boolean           @default(false) @map("disabled")
+  enrollmentStatus  EnrollmentStatus  @default(STUDYING) @map("enrollment_status")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  questions     Question[]
+  papers        Paper[]
+  answerRecords AnswerRecord[]
+  teacherClasses TeacherClass[]
+  headedClasses   Class[]       @relation("HeadTeacher")
+
+  @@unique([authUserId, role])
+  @@unique([schoolId, studentNumber])
+  @@index([schoolId, role])
+  @@index([studentNumber])
+  @@index([authUserId])
+  @@map("user_profile")
+}
+
+// ============================================
+// 教师-班级-科目关联
+// ============================================
+
+model TeacherClass {
+  id        Int     @id @default(autoincrement())
+  teacherId String  @map("teacher_id")
+  className String  @map("class_name")
+  subject   Subject
+
+  teacher UserProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@unique([teacherId, className, subject])
+  @@index([teacherId])
+  @@index([className])
+  @@map("teacher_class")
+}
+
+model Class {
+  id            Int      @id @default(autoincrement())
+  schoolId      Int      @map("school_id")
+  name          String
+  headTeacherId String?  @map("head_teacher_id")
+
+  school      School       @relation(fields: [schoolId], references: [id])
+  headTeacher UserProfile? @relation("HeadTeacher", fields: [headTeacherId], references: [id])
+
+  @@unique([schoolId, name])
+  @@map("class")
+}
+
+// ============================================
+// 知识点
+// ============================================
+
+model KnowledgePoint {
+  id       Int     @id @default(autoincrement())
+  subject  Subject
+  name     String
+  parentId Int?    @map("parent_id")
+  level    Int
+
+  children  KnowledgePoint[]         @relation("KnowledgePointChildren")
+  parent    KnowledgePoint?          @relation("KnowledgePointChildren", fields: [parentId], references: [id])
+  questions QuestionKnowledgePoint[]
+
+  @@index([subject])
+  @@index([parentId])
+  @@map("knowledge_point")
+}
+
+// ============================================
+// 题目
+// ============================================
+
+model Question {
+  id           String         @id @default(cuid())
+  schoolId     Int?           @map("school_id")
+  subject      Subject
+  questionType QuestionType   @map("question_type")
+  status       QuestionStatus   @default(DRAFT)
+  content      String
+  contentPlain String?        @map("content_plain")
+  contentPlainTsvector Unsupported("tsvector")? @map("content_plain_tsvector")
+  answer       Json
+  explanation  Json?
+  difficulty   Int
+  source       String?
+  rejectReason String?        @map("reject_reason")
+  usageCount   Int            @default(0) @map("usage_count")
+  creatorId    String         @map("creator_id")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+
+  creator         UserProfile              @relation(fields: [creatorId], references: [id])
+  knowledgePoints QuestionKnowledgePoint[]
+  paperQuestions  PaperQuestion[]
+  questionBanks   QuestionBank[]
+
+  @@index([schoolId, subject])
+  @@index([difficulty])
+  @@index([questionType])
+  @@index([status])
+  @@map("question")
+}
+
+model QuestionKnowledgePoint {
+  id               Int    @id @default(autoincrement())
+  questionId       String @map("question_id")
+  knowledgePointId Int    @map("knowledge_point_id")
+
+  question       Question       @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  knowledgePoint KnowledgePoint @relation(fields: [knowledgePointId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, knowledgePointId])
+  @@index([knowledgePointId])
+  @@map("question_knowledge_point")
+}
+
+// ============================================
+// 题库归属（一题可属于多个题库）
+// ============================================
+
+model QuestionBank {
+  id         String    @id @default(cuid()) @map("id")
+  questionId String    @map("question_id")
+  scopeType  BankScope @map("scope_type")
+  scopeId    String    @default("") @map("scope_id")
+  addedBy    String?   @map("added_by")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, scopeType, scopeId])
+  @@index([scopeType, scopeId])
+  @@index([questionId])
+  @@map("question_bank")
+}
+
+// ============================================
+// 试卷
+// ============================================
+
+model Paper {
+  id         String   @id @default(cuid())
+  schoolId   Int      @map("school_id")
+  title      String
+  subject    Subject
+  totalScore Int      @default(0) @map("total_score")
+  creatorId  String   @map("creator_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  creator            UserProfile         @relation(fields: [creatorId], references: [id])
+  paperQuestions     PaperQuestion[]
+  answerRecords      AnswerRecord[]
+  answerSheetLayouts AnswerSheetLayout[]
+
+  @@index([schoolId, subject])
+  @@index([creatorId])
+  @@map("paper")
+}
+
+model PaperQuestion {
+  id           Int     @id @default(autoincrement())
+  paperId      String  @map("paper_id")
+  questionId   String  @map("question_id")
+  sortOrder    Int     @map("sort_order")
+  score        Int     @default(0)
+  answerRegion Json?   @map("answer_region")
+  isObjective  Boolean @default(false) @map("is_objective")
+
+  paper    Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([paperId, questionId])
+  @@index([paperId, sortOrder])
+  @@map("paper_question")
+}
+
+model AnswerSheetLayout {
+  id         String   @id @default(cuid())
+  schoolId   Int      @map("school_id")
+  paperId    String   @map("paper_id")
+  layout     Json
+  layoutHash String   @map("layout_hash")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  paper Paper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, paperId])
+  @@map("answer_sheet_layout")
+}
+
+// ============================================
+// 答题记录
+// ============================================
+
+model AnswerRecord {
+  id            String        @id @default(cuid())
+  schoolId      Int           @map("school_id")
+  paperId       String        @map("paper_id")
+  studentId     String        @map("student_id")
+  studentName   String        @map("student_name")
+  studentNumber String?       @map("student_number")
+  totalScore    Float         @default(0) @map("total_score")
+  fullScore     Int           @default(0) @map("full_score")
+  status        GradingStatus @default(PENDING)
+  scoreStatus   ScoreStatus   @default(FINAL) @map("score_status")
+  imageUrl      String?       @map("image_url")
+  gradedAt      DateTime?     @map("graded_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  student       UserProfile    @relation(fields: [studentId], references: [id])
+  paper         Paper          @relation(fields: [paperId], references: [id])
+  answerDetails AnswerDetail[]
+
+  @@index([paperId])
+  @@index([studentId])
+  @@index([status])
+  @@index([scoreStatus])
+  @@map("answer_record")
+}
+
+model AnswerDetail {
+  id             Int         @id @default(autoincrement())
+  answerRecordId String      @map("answer_record_id")
+  questionId     String      @map("question_id")
+  studentAnswer  String      @map("student_answer")
+  isCorrect      Boolean?    @map("is_correct")
+  score          Float       @default(0)
+  fullScore      Int         @default(0) @map("full_score")
+  scoreStatus    ScoreStatus @default(FINAL) @map("score_status")
+  aiComment      String?     @map("ai_comment")
+  needsReview    Boolean     @default(false) @map("needs_review")
+  mastered       Boolean     @default(false) @map("mastered")
+  regionImageUrl String?     @map("region_image_url")
+
+  answerRecord AnswerRecord @relation(fields: [answerRecordId], references: [id], onDelete: Cascade)
+
+  @@index([answerRecordId])
+  @@index([questionId])
+  @@index([needsReview])
+  @@map("answer_detail")
+}
+
+// ============================================
+// 系统配置
+// ============================================
+
+model AppConfig {
+  id        Int      @id @default(autoincrement())
+  schoolId  Int      @map("school_id")
+  key       String
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([schoolId, key])
+  @@index([schoolId])
+  @@map("app_config")
+}
